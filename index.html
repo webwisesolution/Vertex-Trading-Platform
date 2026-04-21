@@ -11,7 +11,6 @@
   <script src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.development.js"></script>
   <!-- Babel for JSX -->
   <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
-  <!-- Chart.js Lightweight alternative: we'll use custom canvas for price chart, no extra heavy libs -->
   <style>
     /* custom scroll & orderbook depth effect */
     .orderbook-bid .price { color: #22c55e; font-weight: 600; }
@@ -43,13 +42,13 @@
     const generateOrderBook = (currentPrice) => {
       const bids = [];
       const asks = [];
-      // 8 bid levels descending
+      // 10 bid levels descending
       for (let i = 1; i <= 10; i++) {
         const price = currentPrice * (1 - i * 0.0006);
         const size = Math.floor(Math.random() * 0.8 + 0.3) * (Math.random() * 1.2 + 0.5);
         bids.push({ price: parseFloat(price.toFixed(2)), size: parseFloat(size.toFixed(4)), total: 0 });
       }
-      // 8 ask levels ascending
+      // 10 ask levels ascending
       for (let i = 1; i <= 10; i++) {
         const price = currentPrice * (1 + i * 0.0006);
         const size = Math.floor(Math.random() * 0.8 + 0.3) * (Math.random() * 1.2 + 0.5);
@@ -123,6 +122,14 @@
       return <canvas ref={canvasRef} className="w-full h-48 rounded-lg bg-gray-900/50" style={{ height: '192px' }} />;
     };
 
+    // ----- Helper: Standard Deviation (fixed bug: no more Math.stdDev) -----
+    const computeStdDev = (arr) => {
+      if (!arr.length) return 0;
+      const mean = arr.reduce((s, v) => s + v, 0) / arr.length;
+      const variance = arr.reduce((s, v) => s + (v - mean) ** 2, 0) / arr.length;
+      return Math.sqrt(variance);
+    };
+
     // ----- Main App Component -----
     const App = () => {
       // ---------- Core State ----------
@@ -163,7 +170,8 @@
       const maxEquity = Math.max(...equityValues, computeEquity());
       const currentEquity = computeEquity();
       const drawdown = maxEquity > 0 ? ((maxEquity - currentEquity) / maxEquity) * 100 : 0;
-      // volatility & VaR (95% confidence)
+      
+      // volatility & VaR (95% confidence) - FIXED: using computeStdDev instead of Math.stdDev
       const returns = useMemo(() => {
         let arr = [];
         for (let i = 1; i < priceHistory.length; i++) {
@@ -171,8 +179,10 @@
         }
         return arr;
       }, [priceHistory]);
-      const volatility = returns.length ? (Math.stdDev(returns) || 0.015) * Math.sqrt(365*24*60/2) : 0.02;
-      const var95 = currentEquity * (volatility * 1.645);
+      
+      const stdDevReturns = returns.length ? computeStdDev(returns) : 0.015;
+      const volatility = stdDevReturns * Math.sqrt(365 * 24 * 60 / 2); // annualized approx
+      const var95 = currentEquity * (Math.min(volatility, 0.5) * 1.645); // clamp to avoid extreme
       
       // ----- Portfolio management (cost basis for realized P&L) -----
       const updateCostBasis = (side, quantity, price) => {
@@ -183,8 +193,9 @@
           setTotalBoughtAmount(newCost);
           setTotalBoughtQuantity(newQty);
           setAvgCost(newAvg);
+          return 0;
         } else if (side === 'SELL') {
-          if (totalBoughtQuantity <= 0) return;
+          if (totalBoughtQuantity <= 0) return 0;
           const realizedProfit = (price - avgCost) * quantity;
           setTotalRealizedPL(prev => prev + realizedProfit);
           const newAmount = totalBoughtAmount - (avgCost * quantity);
@@ -405,7 +416,9 @@
             <div className="flex flex-wrap justify-between items-center mb-3"><h3 className="font-bold text-lg">📋 TRADING HISTORY & ANALYTICS</h3><div className="flex gap-4 text-sm"><span>💰 Total P&L: <span className={`${totalProfit>=0?'text-green-400':'text-red-400'} font-mono`}>${totalProfit.toFixed(2)}</span></span><span>🏆 Win Rate: {winRate.toFixed(1)}%</span><span>📊 Realized P&L: ${totalRealizedPL.toFixed(2)}</span></div></div>
             <div className="overflow-x-auto max-h-52 overflow-y-auto">
               <table className="w-full text-sm">
-                <thead className="text-gray-400 border-b border-gray-700"><tr><th className="text-left p-2">Time</th><th>Side</th><th>Price</th><th>Qty(BTC)</th><th>Total</th><th>Realized P&L</th></tr></thead>
+                <thead className="text-gray-400 border-b border-gray-700">
+                  <tr><th className="text-left p-2">Time</th><th>Side</th><th>Price</th><th>Qty(BTC)</th><th>Total</th><th>Realized P&L</th></tr>
+                </thead>
                 <tbody>
                   {tradingHistory.length === 0 && <tr><td colSpan="6" className="text-center p-4 text-gray-500">No trades yet — place a market order</td></tr>}
                   {tradingHistory.map(trade => (<tr key={trade.id} className="border-b border-gray-800/60 trade-row"><td className="p-2 text-xs">{trade.timestamp}</td><td className={`font-bold ${trade.side === 'BUY' ? 'text-green-400' : 'text-red-400'}`}>{trade.side}</td><td>${trade.price.toFixed(2)}</td><td>{trade.quantity.toFixed(5)}</td><td>${trade.total.toFixed(2)}</td><td className={trade.realizedPL > 0 ? 'text-green-400' : trade.realizedPL < 0 ? 'text-red-400' : 'text-gray-400'}>{trade.realizedPL !== 0 ? `$${trade.realizedPL.toFixed(2)}` : '—'}</td></tr>))}
@@ -417,17 +430,6 @@
         </div>
       );
     };
-    
-    // add std dev util to array
-    if (!Array.prototype.stdDev) {
-      Array.stdDev = function(arr) {
-        if (!arr.length) return 0;
-        const mean = arr.reduce((s, v) => s + v, 0) / arr.length;
-        const variance = arr.reduce((s, v) => s + (v - mean) ** 2, 0) / arr.length;
-        return Math.sqrt(variance);
-      };
-    }
-    Object.defineProperty(Array.prototype, 'stdDev', { value: function() { return Array.stdDev(this); }, enumerable: false });
     
     ReactDOM.createRoot(document.getElementById('root')).render(<App />);
   </script>
